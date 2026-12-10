@@ -35,10 +35,11 @@ printf 'abc' > "Música ção.mp3"
 
 let srv;
 before(async () => {
-  srv = spawn('node', ['server.js'], { env: { ...process.env, PORT, YTDLP: fake, UPDATE_COOLDOWN_MS: 0 } });
+  // TMPDIR próprio: os arquivos baixados e nunca buscados somem junto no fim
+  srv = spawn('node', ['server.js'], { env: { ...process.env, PORT, YTDLP: fake, UPDATE_COOLDOWN_MS: 0, TMPDIR: fakeDir } });
   await new Promise(r => srv.stdout.once('data', r));
 });
-after(() => srv.kill());
+after(() => { srv.kill(); fs.rmSync(fakeDir, { recursive: true, force: true }); });
 
 const base = `http://localhost:${PORT}`;
 const post = (body, api = 'download') => fetch(`${base}/api/${api}`, { method: 'POST', body: JSON.stringify(body) });
