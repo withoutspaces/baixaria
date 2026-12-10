@@ -8,13 +8,21 @@ const { spawn } = require('node:child_process');
 const { parseProgress } = require('./server.js');
 
 const PORT = 3998;
-const fake = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'fake-')), 'yt-dlp');
+const fakeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fake-'));
+const fake = path.join(fakeDir, 'yt-dlp');
+const updates = path.join(fakeDir, 'updates'); // quantas vezes rodou "yt-dlp -U"
 // imprime progresso como o yt-dlp real e cria "Música ção.mp3", ou falha se o link contém "erro"; com -J, imprime as informações;
-// também confere que o link vem logo depois de "--"
+// com -U, conta uma atualização; link com "velho" falha como yt-dlp desatualizado até a 2ª atualização
+// (a 1ª é a do início do servidor); também confere que o link vem logo depois de "--"
 fs.writeFileSync(fake, `#!/bin/sh
+if [ "$1" = "-U" ]; then
+  n=$(cat "${updates}" 2>/dev/null || echo 0); echo $((n + 1)) > "${updates}"
+  echo "Updated yt-dlp to stable@2099.01.01 from yt-dlp/yt-dlp"; exit 0
+fi
 for a; do last="$a"; prev2="$prev"; prev="$a"; done
 [ "$prev2" = "--" ] || exit 9
 case "$last" in *erro*) echo "ERROR: [generic] Unsupported URL: $last" >&2; exit 1;; esac
+case "$last" in *velho*) [ "$(cat "${updates}")" -ge 2 ] || { echo "ERROR: [youtube] abc: Unable to extract nsig function" >&2; exit 1; };; esac
 case " $* " in *" -J "*) echo '{"title":"Clipe","thumbnail":"https://i.ytimg.com/x.jpg","duration":125.4,"channel":"Canal"}'; exit 0;; esac
 echo 'FMT|1+2|[300, 100]|[300, 100]'
 echo 'PROG|1|150|300|NA|50'
@@ -25,7 +33,7 @@ printf 'abc' > "Música ção.mp3"
 
 let srv;
 before(async () => {
-  srv = spawn('node', ['server.js'], { env: { ...process.env, PORT, YTDLP: fake } });
+  srv = spawn('node', ['server.js'], { env: { ...process.env, PORT, YTDLP: fake, UPDATE_COOLDOWN_MS: 0 } });
   await new Promise(r => srv.stdout.once('data', r));
 });
 after(() => srv.kill());
@@ -35,7 +43,8 @@ const post = (body, api = 'download') => fetch(`${base}/api/${api}`, { method: '
 const lines = async res => (await res.text()).trim().split('\n').map(l => JSON.parse(l));
 
 test('manda o progresso e depois entrega o arquivo uma única vez', async () => {
-  const msgs = await lines(await post({ url: 'https://youtu.be/abc', type: 'audio' }));
+  // o servidor pode ainda estar na atualização do início: ignora o {stage}
+  const msgs = (await lines(await post({ url: 'https://youtu.be/abc', type: 'audio' }))).filter(m => !m.stage);
   assert.deepEqual(msgs.slice(0, -1).map(m => m.p), [0.37, 0.75, 1]);
   assert.deepEqual(msgs[0], { p: 0.37, speed: 50, eta: 5 }); // faltam 250 de 400 bytes a 50 B/s
   const { id, name } = msgs.at(-1);
@@ -50,6 +59,13 @@ test('manda o progresso e depois entrega o arquivo uma única vez', async () => 
 test('erro do yt-dlp vira mensagem amigável', async () => {
   const msgs = await lines(await post({ url: 'https://example.com/erro', type: 'video' }));
   assert.deepEqual(msgs, [{ error: 'Esse link não deu. Tenta outro.' }]);
+});
+
+test('atualiza o yt-dlp quando ele parece velho e tenta de novo', async () => {
+  const msgs = await lines(await post({ url: 'https://youtu.be/velho', type: 'video' }));
+  assert.ok(msgs.some(m => m.stage === 'updating'));
+  assert.equal(msgs.at(-1).name, 'Música ção.mp3');
+  assert.equal(fs.readFileSync(updates, 'utf8').trim(), '2'); // a do início e a desta falha
 });
 
 test('prévia: título, miniatura, duração e canal', async () => {

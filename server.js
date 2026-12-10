@@ -11,6 +11,8 @@ const YTDLP = process.env.YTDLP || path.join(__dirname, 'bin', process.platform 
 const INDEX = fs.readFileSync(path.join(__dirname, 'index.html'));
 const FILE_TTL = 10 * 60_000; // arquivo pronto e nunca buscado é apagado depois disso
 const ready = new Map(); // id -> { dir, file }
+// depois de atualizar, só tenta de novo por causa de um erro passado esse tempo (env só para testes)
+const UPDATE_COOLDOWN = Number(process.env.UPDATE_COOLDOWN_MS ?? 60 * 60_000);
 
 // opções de toda chamada ao yt-dlp ("--" antes do link impede que ele seja lido como opção)
 const baseArgs = () => ['--no-playlist', '--js-runtimes', 'node', '--remote-components', 'ejs:github'];
@@ -68,12 +70,40 @@ function isValidUrl(s) {
   try { return ['http:', 'https:'].includes(new URL(s).protocol); } catch { return false; }
 }
 
+const errorLine = stderr => stderr.split(/\r?\n/).reverse().find(l => l.startsWith('ERROR')) || '';
+const ERR_LINK = /Unsupported URL|HTTP Error 404/i;
+const ERR_LOGIN = /login|cookies|private|rate-limit/i;
+const ERR_GONE = /unavailable|not available|removed/i;
+const ERR_NETWORK = /urlopen error|timed out|getaddrinfo|Network is unreachable|Temporary failure|Connection (reset|refused)/i;
+
 function friendlyError(stderr) {
-  const line = stderr.split(/\r?\n/).reverse().find(l => l.startsWith('ERROR')) || '';
-  if (/Unsupported URL|HTTP Error 404/i.test(line)) return 'Esse link não deu. Tenta outro.';
-  if (/login|cookies|private|rate-limit/i.test(line)) return 'Esse conteúdo é privado ou o site pediu login.';
-  if (/unavailable|not available|removed/i.test(line)) return 'Esse vídeo não está disponível.';
+  const line = errorLine(stderr);
+  if (ERR_LINK.test(line)) return 'Esse link não deu. Tenta outro.';
+  if (ERR_LOGIN.test(line)) return 'Esse conteúdo é privado ou o site pediu login.';
+  if (ERR_GONE.test(line)) return 'Esse vídeo não está disponível.';
   return line ? line.replace(/^ERROR:\s*/, '') : 'Não deu pra baixar. Confere o link e tenta de novo.';
+}
+
+// erro que não é do link, do login nem da rede: costuma ser o site que mudou e o yt-dlp que ficou velho
+function looksOutdated(stderr) {
+  const line = errorLine(stderr);
+  return /^ERROR: \[/.test(line) && ![ERR_LINK, ERR_LOGIN, ERR_GONE, ERR_NETWORK].some(re => re.test(line));
+}
+
+// atualiza o yt-dlp (yt-dlp -U); downloads novos esperam terminar. Resolve true se mudou de versão.
+let updating = null, lastUpdate = 0;
+function updateYtdlp() {
+  if (updating) return updating;
+  lastUpdate = Date.now();
+  let out = '';
+  const run = runYtdlp(['-U'], {}, line => { out += line + '\n'; });
+  updating = run.done.then(({ code, stderr }) => {
+    updating = null;
+    const changed = code === 0 && /Updated yt-dlp to/i.test(out);
+    console.log(changed ? 'yt-dlp atualizado.' : code === 0 ? 'yt-dlp já está na última versão.' : 'Não deu pra atualizar o yt-dlp: ' + (errorLine(stderr || out) || out.trim()));
+    return changed;
+  });
+  return updating;
 }
 
 function sendJson(res, status, obj) {
@@ -120,6 +150,8 @@ function runYtdlp(args, options, onLine = () => {}) {
 async function handleInfo(req, res) {
   const opts = await readRequest(req, res);
   if (!opts) return;
+  await updating;
+  if (res.destroyed) return;
   let json = '';
   const run = runYtdlp(infoArgs(opts.url), {}, line => { json += line; });
   res.on('close', () => run.child.kill()); // a página trocou de link: não precisa mais
@@ -136,17 +168,48 @@ async function handleInfo(req, res) {
   });
 }
 
-// POST /api/download: responde em NDJSON ({p, speed, eta}, ..., e por fim {id, name} ou {error}) enquanto baixa
+// POST /api/download: responde em NDJSON enquanto baixa: {p, speed, eta} a cada avanço, {stage: 'updating'}
+// enquanto o yt-dlp se atualiza, e por fim {id, name} ou {error}
 async function handleDownload(req, res) {
   const opts = await readRequest(req, res);
   if (!opts) return;
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vd-'));
   const send = obj => res.write(JSON.stringify(obj) + '\n');
   res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store' });
+  // usuário fechou a aba / desistiu antes de terminar: para o download (a pasta é apagada abaixo)
+  let child = null;
+  res.on('close', () => child?.kill());
 
+  for (let attempt = 1; ; attempt++) {
+    if (updating) { send({ stage: 'updating' }); await updating; }
+    if (res.destroyed) return;
+    const { dir, file, stderr } = await download(opts, c => { child = c; }, send);
+    child = null;
+    if (res.destroyed) return removeDir(dir);
+    if (file) {
+      const id = crypto.randomUUID();
+      ready.set(id, { dir, file });
+      setTimeout(() => { if (ready.delete(id)) removeDir(dir); }, FILE_TTL).unref();
+      send({ id, name: file });
+      return res.end();
+    }
+    removeDir(dir);
+    // o site pode ter mudado: atualiza o yt-dlp e tenta mais uma vez
+    if (attempt === 1 && looksOutdated(stderr) && Date.now() - lastUpdate >= UPDATE_COOLDOWN) {
+      send({ stage: 'updating' });
+      if (await updateYtdlp()) continue;
+    }
+    console.error(stderr);
+    send({ error: friendlyError(stderr) });
+    return res.end();
+  }
+}
+
+// uma tentativa de download numa pasta nova; devolve { dir, file } ou { dir, stderr }
+async function download({ url, type }, onSpawn, send) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vd-'));
   const progress = parseProgress();
   let lastP, lastAt = 0;
-  const run = runYtdlp(ytdlpArgs(opts.url, opts.type === 'audio' ? 'audio' : 'video'), { cwd: dir }, line => {
+  const run = runYtdlp(ytdlpArgs(url, type === 'audio' ? 'audio' : 'video'), { cwd: dir }, line => {
     const s = progress(line);
     if (!s) return;
     const p = s.p === null ? null : Math.floor(s.p * 100) / 100;
@@ -155,25 +218,10 @@ async function handleDownload(req, res) {
     lastP = p; lastAt = Date.now();
     send({ p, speed: s.speed, eta: s.eta });
   });
-  // usuário fechou a aba / desistiu antes de terminar: para o download (a pasta é apagada abaixo)
-  let finished = false;
-  res.on('close', () => { if (!finished) run.child.kill(); });
-
+  onSpawn(run.child);
   const { code, stderr } = await run.done;
-  const file = !res.destroyed && code === 0 && fs.readdirSync(dir).find(f => !/\.(part|ytdl)$/.test(f));
-  finished = true;
-  if (!file) {
-    removeDir(dir);
-    if (res.destroyed) return;
-    console.error(stderr);
-    send({ error: friendlyError(stderr) });
-    return res.end();
-  }
-  const id = crypto.randomUUID();
-  ready.set(id, { dir, file });
-  setTimeout(() => { if (ready.delete(id)) removeDir(dir); }, FILE_TTL).unref();
-  send({ id, name: file });
-  res.end();
+  const file = code === 0 && fs.readdirSync(dir).find(f => !/\.(part|ytdl)$/.test(f));
+  return file ? { dir, file } : { dir, stderr };
 }
 
 // GET /api/file/<id>: entrega o arquivo pronto uma vez e apaga
@@ -206,5 +254,6 @@ const server = http.createServer((req, res) => {
 if (require.main === module) {
   // só localhost: ninguém da rede usa seu computador para baixar coisas
   server.listen(PORT, '127.0.0.1', () => console.log(`Abra http://localhost:${PORT}`));
+  if (fs.existsSync(YTDLP)) updateYtdlp(); // sites mudam o tempo todo: começa sempre com o yt-dlp em dia
 }
 module.exports = { parseProgress };

@@ -13,7 +13,7 @@ npm start       # abre em http://localhost:3000
 
 O setup instala o ffmpeg com `winget` (Windows), `brew` (macOS) ou `apt` (Debian/Ubuntu). Se não der, ele mostra o comando pra você rodar.
 
-Quando um site parar de funcionar, rode `npm run setup` de novo pra atualizar o yt-dlp (com o app fechado).
+O yt-dlp se atualiza sozinho toda vez que o app abre, e de novo quando um download falha de um jeito que parece site que mudou (no máximo uma vez por hora). Aí ele tenta baixar outra vez.
 
 ## Testes
 

@@ -296,6 +296,11 @@ $('form').onsubmit = async e => {
         const msg = JSON.parse(line);
         if (msg.error) throw new Error(msg.error);
         if ('p' in msg) showProgress(msg);
+        if (msg.stage === 'updating') {
+          $('pfill').style.width = '100%';
+          $('ptext').textContent = 'Atualizando o yt-dlp…';
+          $('prate').textContent = 'Os sites mudam o tempo todo. Já volta a puxar.';
+        }
         if (msg.id) result = msg;
       }
     }
