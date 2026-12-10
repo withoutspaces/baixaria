@@ -128,6 +128,7 @@ function readRequest(req, res) {
   return new Promise(resolve => {
     let body = '';
     req.on('data', c => { body += c; if (body.length > 10_000) req.destroy(); });
+    req.on('close', () => resolve(null)); // corpo grande demais ou conexão caiu (depois do end, não faz nada)
     req.on('end', () => {
       let data;
       try { data = JSON.parse(body); } catch { sendJson(res, 400, { error: 'Requisição inválida.' }); return resolve(null); }
