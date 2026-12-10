@@ -1,43 +1,97 @@
-// Instala o que o app precisa, em Windows, macOS ou Linux: node setup.js (ou npm run setup)
-// 1. yt-dlp atualizado em ./bin   2. ffmpeg (para MP3 e para juntar vídeo + áudio)
+// Deixa o app pronto pra rodar em Windows, macOS ou Linux, sem instalar nada no sistema e sem pedir senha:
+// 1. yt-dlp (versão executável, não precisa de Python) em ./bin
+// 2. ffmpeg e ffprobe em ./bin, se o sistema ainda não tiver (pra MP3 e pra juntar vídeo + áudio)
+// node setup.js             baixa o yt-dlp mais novo e o ffmpeg se faltar
+// node setup.js --if-missing  só baixa o que estiver faltando (usado pelos atalhos Baixaria.bat / baixaria.sh)
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
-const { platform } = process;
-const ASSETS = { win32: 'yt-dlp.exe', darwin: 'yt-dlp_macos', linux: 'yt-dlp' }; // linux: zipapp, usa o python3 do sistema
-const FFMPEG_INSTALL = {
-  win32: ['winget', ['install', '--id', 'Gyan.FFmpeg', '-e', '--accept-source-agreements', '--accept-package-agreements']],
-  darwin: ['brew', ['install', 'ffmpeg']],
-  linux: ['sudo', ['apt-get', 'install', '-y', 'ffmpeg']],
-};
-const YTDLP = path.join(__dirname, 'bin', platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp'); // mesmo caminho do server.js
+const { platform, arch } = process;
+const BIN = path.join(__dirname, 'bin');
+const exe = name => path.join(BIN, platform === 'win32' ? `${name}.exe` : name);
+const YTDLP = exe('yt-dlp'); // mesmo caminho do server.js
 
-const has = (cmd, args) => spawnSync(cmd, args, { stdio: 'ignore' }).status === 0;
+const YTDLP_ASSET = {
+  win32: 'yt-dlp.exe',
+  darwin: 'yt-dlp_macos',
+  linux: arch === 'arm64' ? 'yt-dlp_linux_aarch64' : 'yt-dlp_linux',
+}[platform];
 
-async function main() {
-  if (!ASSETS[platform]) throw new Error(`Sistema não suportado: ${platform}`);
+// builds estáticos do ffmpeg: arquivo compactado e onde ffmpeg/ffprobe estão dentro dele
+const FFBUILDS = 'https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest';
+const MACOS = `https://ffmpeg.martin-riedl.de/redirect/latest/macos/${arch === 'arm64' ? 'arm64' : 'amd64'}/release`;
+const FFMPEG = {
+  win32: [{ url: `${FFBUILDS}/ffmpeg-master-latest-win${arch === 'arm64' ? 'arm' : ''}64-gpl.zip`, inside: 'bin' }],
+  linux: [{ url: `${FFBUILDS}/ffmpeg-master-latest-linux${arch === 'arm64' ? 'arm' : ''}64-gpl.tar.xz`, inside: 'bin' }],
+  darwin: [{ url: `${MACOS}/ffmpeg.zip`, inside: '' }, { url: `${MACOS}/ffprobe.zip`, inside: '' }],
+}[platform];
 
-  console.log('Baixando o yt-dlp…');
-  const res = await fetch(`https://github.com/yt-dlp/yt-dlp/releases/latest/download/${ASSETS[platform]}`);
-  if (!res.ok) throw new Error(`Falha ao baixar o yt-dlp (HTTP ${res.status})`);
-  fs.mkdirSync(path.dirname(YTDLP), { recursive: true });
-  fs.writeFileSync(YTDLP, Buffer.from(await res.arrayBuffer()), { mode: 0o755 });
-  const v = spawnSync(YTDLP, ['--version'], { encoding: 'utf8' });
-  if (v.status !== 0) throw new Error('O yt-dlp baixado não rodou. ' + (platform === 'linux' ? 'Instale o python3.' : (v.error?.message || v.stderr)));
-  console.log('yt-dlp', v.stdout.trim());
+const runs = (cmd, args) => spawnSync(cmd, args, { stdio: 'ignore' }).status === 0;
+const hasFfmpeg = () => fs.existsSync(exe('ffmpeg')) || (runs('ffmpeg', ['-version']) && runs('ffprobe', ['-version']));
 
-  if (has('ffmpeg', ['-version'])) return console.log('ffmpeg já instalado.\nTudo pronto. Rode: npm start');
-  const [cmd, args] = FFMPEG_INSTALL[platform];
-  console.log(`Instalando o ffmpeg: ${cmd} ${args.join(' ')}`);
-  const r = spawnSync(cmd, args, { stdio: 'inherit' });
-  if (r.status !== 0) {
-    console.error(`\nNão deu pra instalar o ffmpeg sozinho. Instale manualmente:\n  ${cmd} ${args.join(' ')}\n` +
-      (platform === 'darwin' ? '(precisa do Homebrew: https://brew.sh)\n' : ''));
-    process.exit(1);
+// fetch com algumas tentativas: servidores de download às vezes falham de primeira
+async function download(url, file) {
+  for (let i = 1; ; i++) {
+    try {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      fs.writeFileSync(file, Buffer.from(await res.arrayBuffer()));
+      return;
+    } catch (err) {
+      if (i === 4) throw new Error(`Falha ao baixar ${url} (${err.message}). Confere a internet e tenta de novo.`);
+      await new Promise(r => setTimeout(r, 1500 * i));
+    }
   }
-  // no Windows o PATH novo só vale em um terminal novo
-  console.log(platform === 'win32' ? '\nTudo pronto. Feche e abra o terminal, depois rode: npm start' : '\nTudo pronto. Rode: npm start');
 }
 
-main().catch(err => { console.error(err.message); process.exit(1); });
+async function installYtdlp() {
+  console.log('Baixando o yt-dlp…');
+  const tmp = YTDLP + '.download';
+  await download(`https://github.com/yt-dlp/yt-dlp/releases/latest/download/${YTDLP_ASSET}`, tmp);
+  fs.chmodSync(tmp, 0o755);
+  fs.renameSync(tmp, YTDLP);
+  const v = spawnSync(YTDLP, ['--version'], { encoding: 'utf8' });
+  if (v.status !== 0) throw new Error('O yt-dlp baixado não rodou: ' + (v.error?.message || v.stderr));
+  console.log('yt-dlp', v.stdout.trim());
+}
+
+async function installFfmpeg() {
+  console.log('Baixando o ffmpeg (uns 100 MB, pode demorar)…');
+  const work = fs.mkdtempSync(path.join(BIN, 'ffmpeg-'));
+  try {
+    for (const [i, { url, inside }] of FFMPEG.entries()) {
+      const archive = path.join(work, `${i}${url.endsWith('.zip') ? '.zip' : '.tar.xz'}`);
+      await download(url, archive);
+      const out = path.join(work, String(i));
+      fs.mkdirSync(out);
+      // tar abre .zip no Windows 10+ e no macOS, e .tar.xz no Linux
+      const r = spawnSync('tar', ['-xf', archive, '-C', out], { stdio: 'inherit' });
+      if (r.status !== 0) throw new Error('Não deu pra descompactar o ffmpeg' + (r.error ? `: ${r.error.message}` : '.'));
+      // o .zip/.tar.xz do Windows e do Linux tem uma pasta com o nome do build antes de bin/
+      const top = inside ? fs.readdirSync(out).map(d => path.join(out, d, inside)).find(d => fs.existsSync(d)) : out;
+      for (const name of ['ffmpeg', 'ffprobe']) {
+        const file = path.join(top || out, platform === 'win32' ? `${name}.exe` : name);
+        if (fs.existsSync(file)) { fs.renameSync(file, exe(name)); fs.chmodSync(exe(name), 0o755); }
+      }
+    }
+    if (!fs.existsSync(exe('ffmpeg')) || !fs.existsSync(exe('ffprobe'))) throw new Error('O ffmpeg baixado veio incompleto.');
+    const v = spawnSync(exe('ffmpeg'), ['-version'], { encoding: 'utf8' });
+    if (v.status !== 0) throw new Error('O ffmpeg baixado não rodou: ' + (v.error?.message || v.stderr));
+    console.log(v.stdout.split('\n')[0]);
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+}
+
+async function main() {
+  if (!YTDLP_ASSET) throw new Error(`Sistema não suportado: ${platform}`);
+  fs.mkdirSync(BIN, { recursive: true });
+  const onlyMissing = process.argv.includes('--if-missing');
+  if (!onlyMissing || !fs.existsSync(YTDLP)) await installYtdlp();
+  if (hasFfmpeg()) { if (!onlyMissing) console.log('ffmpeg já está aqui.'); }
+  else await installFfmpeg();
+  if (!onlyMissing) console.log('\nTudo pronto. Rode: npm start');
+}
+
+main().catch(err => { console.error('\n' + err.message); process.exit(1); });

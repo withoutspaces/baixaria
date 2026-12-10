@@ -7,7 +7,11 @@ const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 
 const PORT = Number(process.env.PORT) || 3000;
-const YTDLP = process.env.YTDLP || path.join(__dirname, 'bin', process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp'); // env só para testes
+const BIN = path.join(__dirname, 'bin');
+const EXE = process.platform === 'win32' ? '.exe' : '';
+const YTDLP = process.env.YTDLP || path.join(BIN, 'yt-dlp' + EXE); // env só para testes
+// ffmpeg que o setup baixou pra ./bin, quando o sistema não tinha um
+const FFMPEG_DIR = fs.existsSync(path.join(BIN, 'ffmpeg' + EXE)) ? BIN : null;
 const INDEX = fs.readFileSync(path.join(__dirname, 'index.html'));
 const FILE_TTL = 10 * 60_000; // arquivo pronto e nunca buscado é apagado depois disso
 const ready = new Map(); // id -> { dir, file }
@@ -19,7 +23,9 @@ const BROWSERS = { firefox: 'Firefox', chrome: 'Chrome', edge: 'Edge', brave: 'B
 const browserOf = b => (Object.hasOwn(BROWSERS, b) ? b : null);
 
 // opções de toda chamada ao yt-dlp ("--" antes do link impede que ele seja lido como opção)
-const baseArgs = browser => ['--no-playlist', '--js-runtimes', 'node', '--remote-components', 'ejs:github',
+// o YouTube exige rodar JavaScript: usa este mesmo Node, que pode ser o portátil e não estar no PATH
+const baseArgs = browser => ['--no-playlist', '--js-runtimes', `node:${process.execPath}`, '--remote-components', 'ejs:github',
+  ...(FFMPEG_DIR ? ['--ffmpeg-location', FFMPEG_DIR] : []),
   ...(browser ? ['--cookies-from-browser', browser] : [])];
 
 function infoArgs(url, browser) {
@@ -262,9 +268,33 @@ const server = http.createServer((req, res) => {
   sendJson(res, 404, { error: 'Não encontrado.' });
 });
 
+// abre o navegador padrão (node server.js --open, usado pelos atalhos de dois cliques)
+function openBrowser(url) {
+  const [cmd, args] = process.platform === 'win32' ? ['cmd', ['/c', 'start', '', url]] // '' vira o título vazio que o start espera
+    : process.platform === 'darwin' ? ['open', [url]] : ['xdg-open', [url]];
+  spawn(cmd, args, { stdio: 'ignore', detached: true }).on('error', () => {}).unref();
+}
+
 if (require.main === module) {
+  const url = `http://localhost:${PORT}`;
+  const open = process.argv.includes('--open');
+  // porta ocupada: se for o próprio Baixaria aberto em outra janela, só abre o navegador nele
+  server.on('error', async err => {
+    if (err.code !== 'EADDRINUSE') throw err;
+    const mine = await fetch(url).then(r => r.text()).then(t => t.includes('Baixaria'), () => false);
+    if (mine) {
+      console.log(`O Baixaria já está aberto em ${url}`);
+      if (open) openBrowser(url);
+      process.exit(0);
+    }
+    console.error(`A porta ${PORT} está ocupada por outro programa. Feche ele, ou rode com outra porta: PORT=3001 npm start`);
+    process.exit(1);
+  });
   // só localhost: ninguém da rede usa seu computador para baixar coisas
-  server.listen(PORT, '127.0.0.1', () => console.log(`Abra http://localhost:${PORT}`));
+  server.listen(PORT, '127.0.0.1', () => {
+    console.log(`Baixaria aberto em ${url}\nDeixe esta janela aberta enquanto usa. Pra fechar o app, feche a janela (ou Ctrl+C).`);
+    if (open) openBrowser(url);
+  });
   if (fs.existsSync(YTDLP)) updateYtdlp(); // sites mudam o tempo todo: começa sempre com o yt-dlp em dia
 }
 module.exports = { parseProgress };
