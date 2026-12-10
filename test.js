@@ -9,12 +9,13 @@ const { parseProgress } = require('./server.js');
 
 const PORT = 3998;
 const fake = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'fake-')), 'yt-dlp');
-// imprime progresso como o yt-dlp real e cria "Música ção.mp3", ou falha se o link contém "erro";
+// imprime progresso como o yt-dlp real e cria "Música ção.mp3", ou falha se o link contém "erro"; com -J, imprime as informações;
 // também confere que o link vem logo depois de "--"
 fs.writeFileSync(fake, `#!/bin/sh
 for a; do last="$a"; prev2="$prev"; prev="$a"; done
 [ "$prev2" = "--" ] || exit 9
 case "$last" in *erro*) echo "ERROR: [generic] Unsupported URL: $last" >&2; exit 1;; esac
+case " $* " in *" -J "*) echo '{"title":"Clipe","thumbnail":"https://i.ytimg.com/x.jpg","duration":125.4,"channel":"Canal"}'; exit 0;; esac
 echo 'FMT|1+2|[300, 100]|[300, 100]'
 echo 'PROG|1|150|300|NA|50'
 echo 'PROG|1|300|300|NA|NA'
@@ -30,7 +31,7 @@ before(async () => {
 after(() => srv.kill());
 
 const base = `http://localhost:${PORT}`;
-const post = body => fetch(`${base}/api/download`, { method: 'POST', body: JSON.stringify(body) });
+const post = (body, api = 'download') => fetch(`${base}/api/${api}`, { method: 'POST', body: JSON.stringify(body) });
 const lines = async res => (await res.text()).trim().split('\n').map(l => JSON.parse(l));
 
 test('manda o progresso e depois entrega o arquivo uma única vez', async () => {
@@ -51,8 +52,17 @@ test('erro do yt-dlp vira mensagem amigável', async () => {
   assert.deepEqual(msgs, [{ error: 'Esse link não deu. Tenta outro.' }]);
 });
 
+test('prévia: título, miniatura, duração e canal', async () => {
+  const res = await post({ url: 'https://youtu.be/abc' }, 'info');
+  assert.deepEqual(await res.json(), { title: 'Clipe', thumbnail: 'https://i.ytimg.com/x.jpg', duration: 125, uploader: 'Canal' });
+  const bad = await post({ url: 'https://example.com/erro' }, 'info');
+  assert.equal(bad.status, 422);
+  assert.deepEqual(await bad.json(), { error: 'Esse link não deu. Tenta outro.' });
+});
+
 test('rejeita link que não é http', async () => {
   assert.equal((await post({ url: '--exec=rm', type: 'video' })).status, 400);
+  assert.equal((await post({ url: '--exec=rm' }, 'info')).status, 400);
 });
 
 test('progresso: arquivo único, sem tamanho conhecido e tamanhos desconhecidos', () => {

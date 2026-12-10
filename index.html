@@ -31,6 +31,15 @@ button{font:inherit;font-weight:800;cursor:pointer;color:var(--osso);background:
 button:focus-visible,input:focus-visible{outline:3px solid var(--osso);outline-offset:3px}
 .paste{padding:0 20px}
 .platform{min-height:1.5em;font-size:13px;font-weight:600;color:var(--fumaca);margin:8px 0 18px}
+.preview:empty{display:none}
+.preview{display:flex;gap:14px;align-items:center;margin:-6px 0 22px;padding:12px;border:2px solid var(--linha);border-radius:16px;background:var(--noite);min-height:76px}
+.preview img,.preview .ph{flex:none;width:96px;aspect-ratio:16/9;object-fit:cover;border-radius:10px;background:var(--linha)}
+.preview .ph{animation:pulse 1.2s ease-in-out infinite alternate}
+@keyframes pulse{to{opacity:.45}}
+.preview .txt{min-width:0}
+.preview strong{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-weight:600;line-height:1.3}
+.preview small{display:block;font-size:13px;color:var(--fumaca);margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.preview.msg{font-size:14px;color:var(--fumaca);min-height:0}
 .types{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:30px}
 .types button{padding:16px 8px}
 .types button[aria-pressed="true"]{background:var(--card);border-color:var(--diabo)}
@@ -96,6 +105,7 @@ footer{color:var(--fumaca);font-size:14px;text-align:center;margin-top:40px}
       <button type="button" class="paste" id="paste">Colar</button>
     </div>
     <div class="platform" id="platform" aria-live="polite"></div>
+    <div class="preview" id="preview" aria-live="polite"></div>
 
     <div class="types" role="group" aria-label="Formato">
       <button type="button" data-type="video" aria-pressed="true">Vídeo · MP4</button>
@@ -127,11 +137,52 @@ function showPlatform() {
   const v = $('url').value.trim();
   const hit = PLATFORMS.find(([re]) => re.test(v));
   $('platform').textContent = hit ? `✓ ${hit[1]}` : (v ? 'Outro site? Bora tentar.' : '');
+  schedulePreview();
 }
 $('url').addEventListener('input', showPlatform);
 
+// prévia: depois que o link para de mudar, pergunta ao servidor título, miniatura e duração
+const isLink = s => { try { return /^https?:$/.test(new URL(s).protocol); } catch { return false; } };
+const fmtDuration = s => s >= 3600
+  ? `${Math.floor(s / 3600)}:${String(Math.floor(s / 60) % 60).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`
+  : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+let preview = { key: null, ctl: null, timer: 0, info: null }; // info vale para preview.key
+function schedulePreview() {
+  clearTimeout(preview.timer);
+  preview.timer = setTimeout(loadPreview, 400);
+}
+async function loadPreview() {
+  const url = $('url').value.trim();
+  if (url === preview.key) return;
+  preview.ctl?.abort();
+  Object.assign(preview, { key: url, ctl: null, info: null });
+  const box = $('preview');
+  if (!isLink(url)) { box.className = 'preview'; box.innerHTML = ''; return; }
+  const ctl = preview.ctl = new AbortController();
+  box.className = 'preview';
+  box.innerHTML = '<div class="ph"></div><div class="txt"><strong>Espiando o link…</strong></div>';
+  try {
+    const res = await fetch('/api/info', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url }), signal: ctl.signal,
+    });
+    const info = await res.json();
+    if (!res.ok) throw new Error(info.error);
+    preview.info = info;
+    const meta = [info.uploader, info.duration != null && fmtDuration(info.duration)].filter(Boolean).join(' · ');
+    box.innerHTML = (info.thumbnail ? `<img src="${esc(info.thumbnail)}" alt="" referrerpolicy="no-referrer">` : '<div class="ph" style="animation:none"></div>') +
+      `<div class="txt"><strong>${esc(info.title || 'Sem título')}</strong>${meta ? `<small>${esc(meta)}</small>` : ''}</div>`;
+    // miniatura que o site não deixa carregar de fora: troca por um bloco vazio
+    box.querySelector('img')?.addEventListener('error', e => e.target.replaceWith(Object.assign(document.createElement('div'), { className: 'ph', style: 'animation:none' })));
+  } catch (err) {
+    if (ctl.signal.aborted) return;
+    box.className = 'preview msg';
+    box.textContent = err.message || 'Não consegui espiar esse link, mas dá pra tentar baixar.';
+  }
+}
+
 $('paste').onclick = async () => {
-  try { $('url').value = (await navigator.clipboard.readText()).trim(); showPlatform(); }
+  try { $('url').value = (await navigator.clipboard.readText()).trim(); showPlatform(); loadPreview(); }
   catch { $('url').focus(); setStatus('Usa Ctrl+V pra colar.', ''); }
 };
 

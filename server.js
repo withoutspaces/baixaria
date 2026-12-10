@@ -12,9 +12,15 @@ const INDEX = fs.readFileSync(path.join(__dirname, 'index.html'));
 const FILE_TTL = 10 * 60_000; // arquivo pronto e nunca buscado é apagado depois disso
 const ready = new Map(); // id -> { dir, file }
 
+// opções de toda chamada ao yt-dlp ("--" antes do link impede que ele seja lido como opção)
+const baseArgs = () => ['--no-playlist', '--js-runtimes', 'node', '--remote-components', 'ejs:github'];
+
+function infoArgs(url) {
+  return [...baseArgs(), '-J', '--', url];
+}
+
 function ytdlpArgs(url, type) {
-  const common = ['--no-playlist', '--js-runtimes', 'node', '--remote-components', 'ejs:github',
-    '-o', '%(title).150B.%(ext)s',
+  const common = [...baseArgs(), '-o', '%(title).150B.%(ext)s',
     // progresso legível por máquina, uma linha por atualização (ver parseProgress)
     '--newline', '--progress', '--no-simulate',
     '--print', 'before_dl:FMT|%(format_id)s|%(requested_formats.:.filesize)j|%(requested_formats.:.filesize_approx)j',
@@ -24,7 +30,7 @@ function ytdlpArgs(url, type) {
     ? ['-x', '--audio-format', 'mp3', '--audio-quality', '0', '--embed-thumbnail', '--convert-thumbnails', 'jpg', '--embed-metadata']
     // mp4 (h264/aac quando existir) toca em qualquer aparelho
     : ['-f', 'bv*[vcodec^=avc]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b', '--merge-output-format', 'mp4', '--embed-metadata'];
-  return [...common, ...format, '--', url]; // "--" impede que o link seja lido como opção
+  return [...common, ...format, '--', url];
 }
 
 // Lê as linhas FMT/PROG e devolve { p, speed, eta } (undefined para linhas que não são de progresso).
@@ -64,7 +70,7 @@ function isValidUrl(s) {
 
 function friendlyError(stderr) {
   const line = stderr.split(/\r?\n/).reverse().find(l => l.startsWith('ERROR')) || '';
-  if (/Unsupported URL/i.test(line)) return 'Esse link não deu. Tenta outro.';
+  if (/Unsupported URL|HTTP Error 404/i.test(line)) return 'Esse link não deu. Tenta outro.';
   if (/login|cookies|private|rate-limit/i.test(line)) return 'Esse conteúdo é privado ou o site pediu login.';
   if (/unavailable|not available|removed/i.test(line)) return 'Esse vídeo não está disponível.';
   return line ? line.replace(/^ERROR:\s*/, '') : 'Não deu pra baixar. Confere o link e tenta de novo.';
@@ -77,55 +83,97 @@ function sendJson(res, status, obj) {
 
 const removeDir = dir => fs.rm(dir, { recursive: true, force: true }, () => {});
 
-// POST /api/download: responde em NDJSON ({p}, ..., e por fim {id, name} ou {error}) enquanto baixa
-function handleDownload(req, res) {
-  let body = '';
-  req.on('data', c => { body += c; if (body.length > 10_000) req.destroy(); });
-  req.on('end', () => {
-    let url, type;
-    try { ({ url, type } = JSON.parse(body)); } catch { return sendJson(res, 400, { error: 'Requisição inválida.' }); }
-    url = String(url || '').trim();
-    if (!isValidUrl(url)) return sendJson(res, 400, { error: 'Cola um link válido (começando com http).' });
-    if (!fs.existsSync(YTDLP)) return sendJson(res, 500, { error: 'yt-dlp não instalado. Rode: npm run setup' });
-
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vd-'));
-    const child = spawn(YTDLP, ytdlpArgs(url, type === 'audio' ? 'audio' : 'video'), { cwd: dir });
-    const send = obj => res.write(JSON.stringify(obj) + '\n');
-    res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store' });
-
-    const progress = parseProgress();
-    let lastP, lastAt = 0, buf = '', stderr = '', finished = false;
-    child.stdout.on('data', d => {
-      const lines = (buf + d).split(/\r?\n/);
-      buf = lines.pop();
-      for (const line of lines) {
-        const s = progress(line);
-        if (!s) continue;
-        const p = s.p === null ? null : Math.floor(s.p * 100) / 100;
-        // manda quando o % muda, ou a cada segundo pra velocidade e tempo não congelarem
-        if (p === lastP && Date.now() - lastAt < 1000) continue;
-        lastP = p; lastAt = Date.now();
-        send({ p, speed: s.speed, eta: s.eta });
-      }
-    });
-    child.stderr.on('data', d => { stderr += d; });
-    // usuário fechou a aba / cancelou antes de terminar: para o download e limpa
-    res.on('close', () => { if (!finished) { child.kill(); removeDir(dir); } });
-
-    const fail = msg => { finished = true; send({ error: msg }); res.end(); removeDir(dir); };
-    child.on('error', err => fail('Falha ao iniciar o yt-dlp: ' + err.message));
-    child.on('close', code => {
-      if (finished || res.destroyed) return;
-      const file = code === 0 && fs.readdirSync(dir).find(f => !/\.(part|ytdl)$/.test(f));
-      if (!file) { console.error(stderr); return fail(friendlyError(stderr)); }
-      const id = crypto.randomUUID();
-      ready.set(id, { dir, file });
-      setTimeout(() => { if (ready.delete(id)) removeDir(dir); }, FILE_TTL).unref();
-      finished = true;
-      send({ id, name: file });
-      res.end();
+// lê o corpo JSON e confere o link; devolve os campos ou responde 400/500 e devolve null
+function readRequest(req, res) {
+  return new Promise(resolve => {
+    let body = '';
+    req.on('data', c => { body += c; if (body.length > 10_000) req.destroy(); });
+    req.on('end', () => {
+      let data;
+      try { data = JSON.parse(body); } catch { sendJson(res, 400, { error: 'Requisição inválida.' }); return resolve(null); }
+      const url = String(data?.url || '').trim();
+      if (!isValidUrl(url)) { sendJson(res, 400, { error: 'Cola um link válido (começando com http).' }); return resolve(null); }
+      if (!fs.existsSync(YTDLP)) { sendJson(res, 500, { error: 'yt-dlp não instalado. Rode: npm run setup' }); return resolve(null); }
+      resolve({ ...data, url });
     });
   });
+}
+
+// roda o yt-dlp chamando onLine para cada linha do stdout; done resolve com { code, stderr }
+function runYtdlp(args, options, onLine = () => {}) {
+  const child = spawn(YTDLP, args, options);
+  let buf = '', stderr = '';
+  child.stdout.on('data', d => {
+    const lines = (buf + d).split(/\r?\n/);
+    buf = lines.pop();
+    lines.forEach(onLine);
+  });
+  child.stderr.on('data', d => { stderr += d; });
+  const done = new Promise(resolve => {
+    child.on('error', err => resolve({ code: -1, stderr: 'ERROR: Falha ao iniciar o yt-dlp: ' + err.message }));
+    child.on('close', code => { if (buf) onLine(buf); resolve({ code, stderr }); });
+  });
+  return { child, done };
+}
+
+// POST /api/info: título, miniatura e duração, para conferir o link antes de baixar
+async function handleInfo(req, res) {
+  const opts = await readRequest(req, res);
+  if (!opts) return;
+  let json = '';
+  const run = runYtdlp(infoArgs(opts.url), {}, line => { json += line; });
+  res.on('close', () => run.child.kill()); // a página trocou de link: não precisa mais
+  const { code, stderr } = await run.done;
+  if (res.destroyed) return;
+  let info;
+  try { info = code === 0 && JSON.parse(json); } catch {}
+  if (!info) return sendJson(res, 422, { error: friendlyError(stderr) });
+  sendJson(res, 200, {
+    title: info.title || null,
+    thumbnail: info.thumbnail || info.thumbnails?.at(-1)?.url || null,
+    duration: typeof info.duration === 'number' ? Math.round(info.duration) : null,
+    uploader: info.uploader || info.channel || null,
+  });
+}
+
+// POST /api/download: responde em NDJSON ({p, speed, eta}, ..., e por fim {id, name} ou {error}) enquanto baixa
+async function handleDownload(req, res) {
+  const opts = await readRequest(req, res);
+  if (!opts) return;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vd-'));
+  const send = obj => res.write(JSON.stringify(obj) + '\n');
+  res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store' });
+
+  const progress = parseProgress();
+  let lastP, lastAt = 0;
+  const run = runYtdlp(ytdlpArgs(opts.url, opts.type === 'audio' ? 'audio' : 'video'), { cwd: dir }, line => {
+    const s = progress(line);
+    if (!s) return;
+    const p = s.p === null ? null : Math.floor(s.p * 100) / 100;
+    // manda quando o % muda, ou a cada segundo pra velocidade e tempo não congelarem
+    if (p === lastP && Date.now() - lastAt < 1000) return;
+    lastP = p; lastAt = Date.now();
+    send({ p, speed: s.speed, eta: s.eta });
+  });
+  // usuário fechou a aba / desistiu antes de terminar: para o download (a pasta é apagada abaixo)
+  let finished = false;
+  res.on('close', () => { if (!finished) run.child.kill(); });
+
+  const { code, stderr } = await run.done;
+  const file = !res.destroyed && code === 0 && fs.readdirSync(dir).find(f => !/\.(part|ytdl)$/.test(f));
+  finished = true;
+  if (!file) {
+    removeDir(dir);
+    if (res.destroyed) return;
+    console.error(stderr);
+    send({ error: friendlyError(stderr) });
+    return res.end();
+  }
+  const id = crypto.randomUUID();
+  ready.set(id, { dir, file });
+  setTimeout(() => { if (ready.delete(id)) removeDir(dir); }, FILE_TTL).unref();
+  send({ id, name: file });
+  res.end();
 }
 
 // GET /api/file/<id>: entrega o arquivo pronto uma vez e apaga
@@ -149,6 +197,7 @@ const server = http.createServer((req, res) => {
     return res.end(INDEX);
   }
   if (req.method === 'POST' && req.url === '/api/download') return handleDownload(req, res);
+  if (req.method === 'POST' && req.url === '/api/info') return handleInfo(req, res);
   const m = req.method === 'GET' && req.url.match(/^\/api\/file\/([\w-]{36})$/);
   if (m) return handleFile(m[1], res);
   sendJson(res, 404, { error: 'Não encontrado.' });
