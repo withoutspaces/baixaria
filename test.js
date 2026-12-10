@@ -11,10 +11,12 @@ const PORT = 3998;
 const fakeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fake-'));
 const fake = path.join(fakeDir, 'yt-dlp');
 const updates = path.join(fakeDir, 'updates'); // quantas vezes rodou "yt-dlp -U"
+const argsLog = path.join(fakeDir, 'args'); // argumentos da última chamada
 // imprime progresso como o yt-dlp real e cria "Música ção.mp3", ou falha se o link contém "erro"; com -J, imprime as informações;
 // com -U, conta uma atualização; link com "velho" falha como yt-dlp desatualizado até a 2ª atualização
 // (a 1ª é a do início do servidor); também confere que o link vem logo depois de "--"
 fs.writeFileSync(fake, `#!/bin/sh
+[ "$1" = "-U" ] || echo "$*" > "${argsLog}"
 if [ "$1" = "-U" ]; then
   n=$(cat "${updates}" 2>/dev/null || echo 0); echo $((n + 1)) > "${updates}"
   echo "Updated yt-dlp to stable@2099.01.01 from yt-dlp/yt-dlp"; exit 0
@@ -47,6 +49,7 @@ test('manda o progresso e depois entrega o arquivo uma única vez', async () => 
   const msgs = (await lines(await post({ url: 'https://youtu.be/abc', type: 'audio' }))).filter(m => !m.stage);
   assert.deepEqual(msgs.slice(0, -1).map(m => m.p), [0.37, 0.75, 1]);
   assert.deepEqual(msgs[0], { p: 0.37, speed: 50, eta: 5 }); // faltam 250 de 400 bytes a 50 B/s
+  assert.match(fs.readFileSync(argsLog, 'utf8'), /--embed-thumbnail .*--embed-metadata/); // MP3 com capa
   const { id, name } = msgs.at(-1);
   assert.equal(name, 'Música ção.mp3');
 
@@ -74,6 +77,17 @@ test('prévia: título, miniatura, duração e canal', async () => {
   const bad = await post({ url: 'https://example.com/erro' }, 'info');
   assert.equal(bad.status, 422);
   assert.deepEqual(await bad.json(), { error: 'Esse link não deu. Tenta outro.' });
+});
+
+test('login do navegador: só vai para o yt-dlp se for um navegador conhecido', async () => {
+  await lines(await post({ url: 'https://youtu.be/abc', type: 'audio', browser: 'firefox' }));
+  assert.match(fs.readFileSync(argsLog, 'utf8'), /--cookies-from-browser firefox /);
+  await post({ url: 'https://youtu.be/abc', browser: 'chrome' }, 'info');
+  assert.match(fs.readFileSync(argsLog, 'utf8'), /--cookies-from-browser chrome .*-J/);
+  for (const browser of [undefined, '--exec=rm', 'toString']) {
+    await lines(await post({ url: 'https://youtu.be/abc', type: 'video', browser }));
+    assert.doesNotMatch(fs.readFileSync(argsLog, 'utf8'), /cookies/);
+  }
 });
 
 test('rejeita link que não é http', async () => {

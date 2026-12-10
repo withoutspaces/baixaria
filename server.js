@@ -14,15 +14,20 @@ const ready = new Map(); // id -> { dir, file }
 // depois de atualizar, só tenta de novo por causa de um erro passado esse tempo (env só para testes)
 const UPDATE_COOLDOWN = Number(process.env.UPDATE_COOLDOWN_MS ?? 60 * 60_000);
 
-// opções de toda chamada ao yt-dlp ("--" antes do link impede que ele seja lido como opção)
-const baseArgs = () => ['--no-playlist', '--js-runtimes', 'node', '--remote-components', 'ejs:github'];
+// navegadores de onde o yt-dlp sabe ler o login (cookies); só é usado se a pessoa escolher um
+const BROWSERS = { firefox: 'Firefox', chrome: 'Chrome', edge: 'Edge', brave: 'Brave', safari: 'Safari', chromium: 'Chromium', opera: 'Opera', vivaldi: 'Vivaldi' };
+const browserOf = b => (Object.hasOwn(BROWSERS, b) ? b : null);
 
-function infoArgs(url) {
-  return [...baseArgs(), '-J', '--', url];
+// opções de toda chamada ao yt-dlp ("--" antes do link impede que ele seja lido como opção)
+const baseArgs = browser => ['--no-playlist', '--js-runtimes', 'node', '--remote-components', 'ejs:github',
+  ...(browser ? ['--cookies-from-browser', browser] : [])];
+
+function infoArgs(url, browser) {
+  return [...baseArgs(browser), '-J', '--', url];
 }
 
-function ytdlpArgs(url, type) {
-  const common = [...baseArgs(), '-o', '%(title).150B.%(ext)s',
+function ytdlpArgs(url, type, browser) {
+  const common = [...baseArgs(browser), '-o', '%(title).150B.%(ext)s',
     // progresso legível por máquina, uma linha por atualização (ver parseProgress)
     '--newline', '--progress', '--no-simulate',
     '--print', 'before_dl:FMT|%(format_id)s|%(requested_formats.:.filesize)j|%(requested_formats.:.filesize_approx)j',
@@ -76,10 +81,15 @@ const ERR_LOGIN = /login|cookies|private|rate-limit/i;
 const ERR_GONE = /unavailable|not available|removed/i;
 const ERR_NETWORK = /urlopen error|timed out|getaddrinfo|Network is unreachable|Temporary failure|Connection (reset|refused)/i;
 
-function friendlyError(stderr) {
+function friendlyError(stderr, browser) {
   const line = errorLine(stderr);
+  // o próprio yt-dlp não conseguiu abrir os cookies do navegador escolhido
+  if (browser && /cookies database|decrypt|keyring|cookie/i.test(line) && !/--cookies/.test(line))
+    return `Não consegui ler o login do ${BROWSERS[browser]}. Fecha o navegador e tenta de novo, ou escolhe o Firefox nas opções.`;
   if (ERR_LINK.test(line)) return 'Esse link não deu. Tenta outro.';
-  if (ERR_LOGIN.test(line)) return 'Esse conteúdo é privado ou o site pediu login.';
+  if (ERR_LOGIN.test(line)) return browser
+    ? `Esse conteúdo é privado ou pediu login, e nem com o login do ${BROWSERS[browser]} deu. Você está logado nele?`
+    : 'Esse conteúdo é privado ou o site pediu login. Dá pra usar o login do seu navegador nas opções.';
   if (ERR_GONE.test(line)) return 'Esse vídeo não está disponível.';
   return line ? line.replace(/^ERROR:\s*/, '') : 'Não deu pra baixar. Confere o link e tenta de novo.';
 }
@@ -124,7 +134,7 @@ function readRequest(req, res) {
       const url = String(data?.url || '').trim();
       if (!isValidUrl(url)) { sendJson(res, 400, { error: 'Cola um link válido (começando com http).' }); return resolve(null); }
       if (!fs.existsSync(YTDLP)) { sendJson(res, 500, { error: 'yt-dlp não instalado. Rode: npm run setup' }); return resolve(null); }
-      resolve({ ...data, url });
+      resolve({ url, type: data.type === 'audio' ? 'audio' : 'video', browser: browserOf(data.browser) });
     });
   });
 }
@@ -153,13 +163,13 @@ async function handleInfo(req, res) {
   await updating;
   if (res.destroyed) return;
   let json = '';
-  const run = runYtdlp(infoArgs(opts.url), {}, line => { json += line; });
+  const run = runYtdlp(infoArgs(opts.url, opts.browser), {}, line => { json += line; });
   res.on('close', () => run.child.kill()); // a página trocou de link: não precisa mais
   const { code, stderr } = await run.done;
   if (res.destroyed) return;
   let info;
   try { info = code === 0 && JSON.parse(json); } catch {}
-  if (!info) return sendJson(res, 422, { error: friendlyError(stderr) });
+  if (!info) return sendJson(res, 422, { error: friendlyError(stderr, opts.browser) });
   sendJson(res, 200, {
     title: info.title || null,
     thumbnail: info.thumbnail || info.thumbnails?.at(-1)?.url || null,
@@ -199,17 +209,17 @@ async function handleDownload(req, res) {
       if (await updateYtdlp()) continue;
     }
     console.error(stderr);
-    send({ error: friendlyError(stderr) });
+    send({ error: friendlyError(stderr, opts.browser) });
     return res.end();
   }
 }
 
 // uma tentativa de download numa pasta nova; devolve { dir, file } ou { dir, stderr }
-async function download({ url, type }, onSpawn, send) {
+async function download({ url, type, browser }, onSpawn, send) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vd-'));
   const progress = parseProgress();
   let lastP, lastAt = 0;
-  const run = runYtdlp(ytdlpArgs(url, type === 'audio' ? 'audio' : 'video'), { cwd: dir }, line => {
+  const run = runYtdlp(ytdlpArgs(url, type, browser), { cwd: dir }, line => {
     const s = progress(line);
     if (!s) return;
     const p = s.p === null ? null : Math.floor(s.p * 100) / 100;
