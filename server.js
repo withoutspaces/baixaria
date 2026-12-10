@@ -6,7 +6,7 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 
 const PORT = Number(process.env.PORT) || 3000;
-const YTDLP = process.env.YTDLP || path.join(__dirname, 'bin', 'yt-dlp'); // env só para testes
+const YTDLP = process.env.YTDLP || path.join(__dirname, 'bin', process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp'); // env só para testes
 const INDEX = fs.readFileSync(path.join(__dirname, 'index.html'));
 
 function ytdlpArgs(url, type) {
@@ -24,7 +24,7 @@ function isValidUrl(s) {
 }
 
 function friendlyError(stderr) {
-  const line = stderr.split('\n').reverse().find(l => l.startsWith('ERROR')) || '';
+  const line = stderr.split(/\r?\n/).reverse().find(l => l.startsWith('ERROR')) || '';
   if (/Unsupported URL/i.test(line)) return 'Esse link não deu. Tenta outro.';
   if (/login|cookies|private|rate-limit/i.test(line)) return 'Esse conteúdo é privado ou o site pediu login.';
   if (/unavailable|not available|removed/i.test(line)) return 'Esse vídeo não está disponível.';
@@ -44,7 +44,7 @@ function handleDownload(req, res) {
     try { ({ url, type } = JSON.parse(body)); } catch { return sendJson(res, 400, { error: 'Requisição inválida.' }); }
     url = String(url || '').trim();
     if (!isValidUrl(url)) return sendJson(res, 400, { error: 'Cola um link válido (começando com http).' });
-    if (!fs.existsSync(YTDLP)) return sendJson(res, 500, { error: 'yt-dlp não instalado. Rode ./setup.sh' });
+    if (!fs.existsSync(YTDLP)) return sendJson(res, 500, { error: 'yt-dlp não instalado. Rode: npm run setup' });
 
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vd-'));
     const cleanup = () => fs.rm(dir, { recursive: true, force: true }, () => {});

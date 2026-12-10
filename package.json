@@ -1,5 +1,9 @@
 {
   "name": "video-downloader",
   "private": true,
-  "scripts": { "start": "node server.js", "test": "node --test" }
+  "scripts": {
+    "setup": "node setup.js",
+    "start": "node server.js",
+    "test": "node --test"
+  }
 }

@@ -4,19 +4,21 @@ Cola o link, faz a baixaria. App web local para baixar vídeo (MP4) ou música (
 
 ## Rodar
 
-Precisa de Linux/macOS com Node 18+ e Python 3.
+Funciona em Windows, macOS e Linux. Precisa do [Node 18+](https://nodejs.org) (no Linux, também do Python 3).
 
 ```sh
-./setup.sh   # baixa o yt-dlp em ./bin e instala o ffmpeg
-npm start    # abre em http://localhost:3000
+npm run setup   # baixa o yt-dlp em ./bin e instala o ffmpeg
+npm start       # abre em http://localhost:3000
 ```
 
-Quando um site parar de funcionar, rode `./setup.sh` de novo pra atualizar o yt-dlp.
+O setup instala o ffmpeg com `winget` (Windows), `brew` (macOS) ou `apt` (Debian/Ubuntu). Se não der, ele mostra o comando pra você rodar.
+
+Quando um site parar de funcionar, rode `npm run setup` de novo pra atualizar o yt-dlp (com o app fechado).
 
 ## Testes
 
 ```sh
-npm test
+npm test   # macOS/Linux
 ```
 
 Baixe só conteúdo que você tem direito de usar.
