@@ -18,7 +18,7 @@ function ytdlpArgs(url, type) {
     // progresso legível por máquina, uma linha por atualização (ver parseProgress)
     '--newline', '--progress', '--no-simulate',
     '--print', 'before_dl:FMT|%(format_id)s|%(requested_formats.:.filesize)j|%(requested_formats.:.filesize_approx)j',
-    '--progress-template', 'download:PROG|%(info.format_id)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s'];
+    '--progress-template', 'download:PROG|%(info.format_id)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s'];
   const format = type === 'audio'
     // capa (em jpg, que todo player entende), título e artista dentro do MP3
     ? ['-x', '--audio-format', 'mp3', '--audio-quality', '0', '--embed-thumbnail', '--convert-thumbnails', 'jpg', '--embed-metadata']
@@ -27,10 +27,11 @@ function ytdlpArgs(url, type) {
   return [...common, ...format, '--', url]; // "--" impede que o link seja lido como opção
 }
 
-// Lê as linhas FMT/PROG e devolve o progresso total (0..1), null se o site não informa o tamanho,
-// ou undefined para linhas que não são de progresso. Vídeo e áudio separados pesam pelo tamanho de cada um.
+// Lê as linhas FMT/PROG e devolve { p, speed, eta } (undefined para linhas que não são de progresso).
+// p: progresso total 0..1, ou null se o site não informa o tamanho. Vídeo e áudio separados pesam pelo tamanho de cada um.
+// speed: bytes/s; eta: segundos até acabar tudo (null quando não dá pra saber).
 function parseProgress() {
-  let ids = [], weights = [];
+  let ids = [], weights = [], totalBytes = null;
   return line => {
     const [tag, ...f] = line.trim().split('|');
     if (tag === 'FMT') {
@@ -38,17 +39,22 @@ function parseProgress() {
       const parse = s => { try { return JSON.parse(s); } catch { return []; } };
       const exact = parse(f[1]), approx = parse(f[2]);
       const sizes = ids.map((_, i) => exact[i] ?? approx[i]);
-      const sum = sizes.reduce((a, b) => a + b, 0);
-      weights = sizes.every(n => typeof n === 'number' && n > 0) ? sizes.map(n => n / sum) : ids.map(() => 1 / ids.length);
+      const known = sizes.every(n => typeof n === 'number' && n > 0);
+      totalBytes = known ? sizes.reduce((a, b) => a + b, 0) : null;
+      weights = known ? sizes.map(n => n / totalBytes) : ids.map(() => 1 / ids.length);
       return undefined;
     }
     if (tag !== 'PROG') return undefined;
-    const [fid, done, total, estimate] = [f[0], ...f.slice(1).map(Number)];
+    const [fid, done, total, estimate, rawSpeed] = [f[0], ...f.slice(1).map(Number)];
+    const speed = rawSpeed > 0 ? Math.round(rawSpeed) : null;
     const size = total || estimate;
-    if (!size || isNaN(done)) return null;
+    if (!size || isNaN(done)) return { p: null, speed, eta: null };
     const i = Math.max(0, ids.indexOf(fid));
     const before = weights.slice(0, i).reduce((a, b) => a + b, 0);
-    return Math.min(1, before + (weights[i] ?? 1) * Math.min(1, done / size));
+    const p = Math.min(1, before + (weights[i] ?? 1) * Math.min(1, done / size));
+    // falta: pelo tamanho total quando conhecido; sem ele, só dá pra saber quando é um arquivo só
+    const rest = totalBytes ? (1 - p) * totalBytes : ids.length <= 1 ? size - done : null;
+    return { p, speed, eta: speed && rest !== null ? Math.max(0, Math.round(rest / speed)) : null };
   };
 }
 
@@ -88,15 +94,18 @@ function handleDownload(req, res) {
     res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store' });
 
     const progress = parseProgress();
-    let lastSent, buf = '', stderr = '', finished = false;
+    let lastP, lastAt = 0, buf = '', stderr = '', finished = false;
     child.stdout.on('data', d => {
       const lines = (buf + d).split(/\r?\n/);
       buf = lines.pop();
       for (const line of lines) {
-        const p = progress(line);
-        if (p === undefined) continue;
-        const rounded = p === null ? null : Math.floor(p * 100) / 100;
-        if (rounded !== lastSent) send({ p: (lastSent = rounded) });
+        const s = progress(line);
+        if (!s) continue;
+        const p = s.p === null ? null : Math.floor(s.p * 100) / 100;
+        // manda quando o % muda, ou a cada segundo pra velocidade e tempo não congelarem
+        if (p === lastP && Date.now() - lastAt < 1000) continue;
+        lastP = p; lastAt = Date.now();
+        send({ p, speed: s.speed, eta: s.eta });
       }
     });
     child.stderr.on('data', d => { stderr += d; });

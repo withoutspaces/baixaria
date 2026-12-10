@@ -42,11 +42,12 @@ button:focus-visible,input:focus-visible{outline:3px solid var(--osso);outline-o
 .status:empty{display:none}
 .status{min-height:64px;margin-top:28px;display:grid;place-items:center;text-align:center;font-weight:600}
 .status.err{color:var(--diabo)}
+.rate{display:block;min-height:1.5em;font-size:13px;color:var(--fumaca);margin-top:8px}
 .bar{width:100%;height:14px;border-radius:99px;background:var(--linha);overflow:hidden;margin-top:8px}
 .bar i{display:block;height:100%;transition:width .3s;background:repeating-linear-gradient(-45deg,var(--diabo) 0 10px,#C92A42 10px 20px);background-size:28px 28px;animation:run .8s linear infinite}
 @keyframes run{to{background-position:28px 0}}
 .stk{display:inline-block;background:var(--enxofre);color:var(--roxo);font-weight:800;padding:8px 14px;border-radius:6px;transform:rotate(-4deg);box-shadow:5px 5px 0 var(--diabo)}
-.cancel{margin-top:14px;padding:8px 16px;font-size:14px;color:var(--fumaca)}
+.cancel{margin-top:10px;padding:8px 16px;font-size:14px;color:var(--fumaca)}
 .cancel:hover{color:var(--osso);border-color:var(--osso)}
 .file{display:block;font-size:13px;color:var(--fumaca);margin-top:12px;word-break:break-word}
 footer{color:var(--fumaca);font-size:14px;text-align:center;margin-top:40px}
@@ -141,18 +142,28 @@ document.querySelectorAll('[data-type]').forEach(b => b.onclick = () => {
 
 function setStatus(html, cls) { $('status').className = 'status ' + cls; $('status').innerHTML = html; }
 
+const num = (n, digits) => n.toLocaleString('pt-BR', { maximumFractionDigits: digits });
+function fmtSpeed(b) {
+  return b >= 1e6 ? `${num(b / 1e6, 1)} MB/s` : `${num(Math.max(1, b / 1e3), 0)} KB/s`;
+}
+function fmtEta(s) {
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}min ${String(s % 60).padStart(2, '0')}s`;
+  return `${Math.floor(s / 3600)}h ${String(Math.floor(s / 60) % 60).padStart(2, '0')}min`;
+}
 // barra: número = progresso real; null = o site não informa o tamanho (barra animada cheia)
-function showProgress(p) {
+function showProgress({ p, speed, eta }) {
   const known = typeof p === 'number';
   $('pfill').style.width = known ? Math.max(3, p * 100) + '%' : '100%';
   $('ptext').textContent = !known ? 'Puxando…' : p >= 1 ? 'Finalizando…' : `Puxando… ${Math.round(p * 100)}%`;
+  $('prate').textContent = known && p >= 1 ? '' : [speed && fmtSpeed(speed), eta != null && `faltam ${fmtEta(eta)}`].filter(Boolean).join(' · ');
 }
 
 $('form').onsubmit = async e => {
   e.preventDefault();
   $('go').disabled = true;
   $('go').textContent = 'Puxando…';
-  setStatus('<div style="width:100%"><span id="ptext">Preparando…</span><div class="bar"><i id="pfill" style="width:100%"></i></div>' +
+  setStatus('<div style="width:100%"><span id="ptext">Preparando…</span><div class="bar"><i id="pfill" style="width:100%"></i></div><span class="rate" id="prate"></span>' +
     '<button type="button" class="cancel" id="cancel">Desistir</button></div>', '');
   // fechar a conexão faz o servidor parar o yt-dlp e apagar o que já baixou
   job = new AbortController();
@@ -175,7 +186,7 @@ $('form').onsubmit = async e => {
       for (const line of lines.filter(Boolean)) {
         const msg = JSON.parse(line);
         if (msg.error) throw new Error(msg.error);
-        if ('p' in msg) showProgress(msg.p);
+        if ('p' in msg) showProgress(msg);
         if (msg.id) result = msg;
       }
     }

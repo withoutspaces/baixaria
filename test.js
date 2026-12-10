@@ -16,9 +16,9 @@ for a; do last="$a"; prev2="$prev"; prev="$a"; done
 [ "$prev2" = "--" ] || exit 9
 case "$last" in *erro*) echo "ERROR: [generic] Unsupported URL: $last" >&2; exit 1;; esac
 echo 'FMT|1+2|[300, 100]|[300, 100]'
-echo 'PROG|1|150|300|NA'
-echo 'PROG|1|300|300|NA'
-echo 'PROG|2|100|100|NA'
+echo 'PROG|1|150|300|NA|50'
+echo 'PROG|1|300|300|NA|NA'
+echo 'PROG|2|100|100|NA|NA'
 printf 'abc' > "Música ção.mp3"
 `, { mode: 0o755 });
 
@@ -36,6 +36,7 @@ const lines = async res => (await res.text()).trim().split('\n').map(l => JSON.p
 test('manda o progresso e depois entrega o arquivo uma única vez', async () => {
   const msgs = await lines(await post({ url: 'https://youtu.be/abc', type: 'audio' }));
   assert.deepEqual(msgs.slice(0, -1).map(m => m.p), [0.37, 0.75, 1]);
+  assert.deepEqual(msgs[0], { p: 0.37, speed: 50, eta: 5 }); // faltam 250 de 400 bytes a 50 B/s
   const { id, name } = msgs.at(-1);
   assert.equal(name, 'Música ção.mp3');
 
@@ -57,12 +58,12 @@ test('rejeita link que não é http', async () => {
 test('progresso: arquivo único, sem tamanho conhecido e tamanhos desconhecidos', () => {
   let p = parseProgress();
   assert.equal(p('FMT|18|[]|[]'), undefined);
-  assert.equal(p('PROG|18|50|200|NA'), 0.25);
-  assert.equal(p('PROG|18|50|NA|100'), 0.5); // usa a estimativa quando falta o total
-  assert.equal(p('PROG|18|50|NA|NA'), null);
+  assert.deepEqual(p('PROG|18|50|200|NA|10'), { p: 0.25, speed: 10, eta: 15 }); // arquivo único: falta o que resta dele
+  assert.deepEqual(p('PROG|18|50|NA|100|NA'), { p: 0.5, speed: null, eta: null }); // usa a estimativa quando falta o total
+  assert.deepEqual(p('PROG|18|50|NA|NA|10'), { p: null, speed: 10, eta: null });
   assert.equal(p('[download] qualquer outra coisa'), undefined);
 
   p = parseProgress();
-  p('FMT|1+2|[null, null]|[null, null]'); // sem tamanhos: cada parte pesa metade
-  assert.equal(p('PROG|2|50|100|NA'), 0.75);
+  p('FMT|1+2|[null, null]|[null, null]'); // sem tamanhos: cada parte pesa metade, e não dá pra saber quanto falta
+  assert.deepEqual(p('PROG|2|50|100|NA|10'), { p: 0.75, speed: 10, eta: null });
 });
