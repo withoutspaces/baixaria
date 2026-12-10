@@ -59,6 +59,20 @@ button:focus-visible,input:focus-visible{outline:3px solid var(--osso);outline-o
 .cancel{margin-top:10px;padding:8px 16px;font-size:14px;color:var(--fumaca)}
 .cancel:hover{color:var(--osso);border-color:var(--osso)}
 .file{display:block;font-size:13px;color:var(--fumaca);margin-top:12px;word-break:break-word}
+.hist{margin-top:28px;padding:22px clamp(18px,5vw,28px);border:2px solid var(--linha);border-radius:28px}
+.hist[hidden]{display:none}
+.hist header{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}
+.hist h2{font-family:var(--display);font-weight:400;font-size:20px;margin:0}
+.hist header button{border:0;padding:6px 4px;font-size:13px;font-weight:600;color:var(--fumaca)}
+.hist header button:hover{color:var(--osso)}
+.hist ul{list-style:none;margin:0;padding:0}
+.hist li{display:flex;gap:12px;align-items:center;padding:12px 0;border-top:1px solid var(--linha)}
+.hist li:first-child{border-top:0}
+.hist .txt{flex:1;min-width:0}
+.hist strong{display:block;font-weight:600;font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hist small{display:block;font-size:13px;color:var(--fumaca)}
+.hist li button{flex:none;padding:8px 14px;font-size:14px}
+.hist li button:hover{border-color:var(--diabo)}
 footer{color:var(--fumaca);font-size:14px;text-align:center;margin-top:40px}
 .gh{display:inline-flex;align-items:center;gap:10px;margin-top:16px;padding:12px 20px;border:2px solid var(--linha);border-radius:14px;background:var(--roxo);
   color:var(--osso);font-weight:800;font-size:15px;text-decoration:none;box-shadow:4px 4px 0 var(--linha);transform:rotate(-2deg);
@@ -115,6 +129,10 @@ footer{color:var(--fumaca);font-size:14px;text-align:center;margin-top:40px}
     <button class="go" id="go" type="submit">Baixar</button>
     <div class="status" id="status" role="status" aria-live="polite"></div>
   </form>
+  <section class="hist" id="hist" hidden aria-labelledby="hist-title">
+    <header><h2 id="hist-title">Últimas baixarias</h2><button type="button" id="hist-clear">Limpar</button></header>
+    <ul id="hist-list"></ul>
+  </section>
   <footer>Baixe só o que você tem direito de usar.<br>
     <a class="gh" href="https://github.com/withoutspaces" target="_blank" rel="noopener">
       <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
@@ -186,11 +204,50 @@ $('paste').onclick = async () => {
   catch { $('url').focus(); setStatus('Usa Ctrl+V pra colar.', ''); }
 };
 
-document.querySelectorAll('[data-type]').forEach(b => b.onclick = () => {
-  type = b.dataset.type;
-  document.querySelectorAll('[data-type]').forEach(x => x.setAttribute('aria-pressed', x === b));
-});
+function setType(t) {
+  type = t;
+  document.querySelectorAll('[data-type]').forEach(x => x.setAttribute('aria-pressed', x.dataset.type === t));
+}
+document.querySelectorAll('[data-type]').forEach(b => b.onclick = () => setType(b.dataset.type));
 
+// histórico: fica só neste navegador (localStorage), os mais recentes primeiro
+const HIST_KEY = 'baixaria:historico', HIST_MAX = 12;
+const loadHist = () => { try { return JSON.parse(localStorage.getItem(HIST_KEY)) || []; } catch { return []; } };
+const saveHist = list => { try { localStorage.setItem(HIST_KEY, JSON.stringify(list.slice(0, HIST_MAX))); } catch {} renderHist(); };
+const ago = new Intl.RelativeTimeFormat('pt-BR', { numeric: 'auto' });
+function fmtAgo(t) {
+  const min = Math.round((t - Date.now()) / 60000);
+  if (min > -1) return 'agora';
+  if (min > -60) return ago.format(min, 'minute');
+  if (min > -1440) return ago.format(Math.round(min / 60), 'hour');
+  return ago.format(Math.round(min / 1440), 'day');
+}
+function addHist(entry) {
+  saveHist([entry, ...loadHist().filter(h => h.url !== entry.url || h.type !== entry.type)]);
+}
+function renderHist() {
+  const list = loadHist();
+  $('hist').hidden = !list.length;
+  $('hist-list').innerHTML = list.map((h, i) => {
+    let site = '';
+    try { site = new URL(h.url).hostname.replace(/^www\./, ''); } catch {}
+    return `<li><div class="txt"><strong title="${esc(h.title)}">${esc(h.title)}</strong>` +
+      `<small>${h.type === 'audio' ? 'MP3' : 'MP4'} · ${esc(site)} · ${fmtAgo(h.at)}</small></div>` +
+      `<button type="button" data-again="${i}">De novo</button></li>`;
+  }).join('');
+}
+$('hist-list').onclick = e => {
+  const h = loadHist()[e.target.closest('[data-again]')?.dataset.again];
+  if (!h || job) return;
+  $('url').value = h.url;
+  setType(h.type);
+  showPlatform();
+  loadPreview();
+  $('form').requestSubmit();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+};
+$('hist-clear').onclick = () => saveHist([]);
+renderHist();
 function setStatus(html, cls) { $('status').className = 'status ' + cls; $('status').innerHTML = html; }
 
 const num = (n, digits) => n.toLocaleString('pt-BR', { maximumFractionDigits: digits });
@@ -219,10 +276,11 @@ $('form').onsubmit = async e => {
   // fechar a conexão faz o servidor parar o yt-dlp e apagar o que já baixou
   job = new AbortController();
   $('cancel').onclick = () => job.abort();
+  const url = $('url').value.trim(), kind = type;
   try {
     const res = await fetch('/api/download', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url: $('url').value, type }), signal: job.signal,
+      body: JSON.stringify({ url, type: kind }), signal: job.signal,
     });
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Esse link não deu. Tenta outro.');
 
@@ -244,6 +302,9 @@ $('form').onsubmit = async e => {
     if (!result) throw new Error('A conexão caiu no meio. Tenta de novo.');
 
     Object.assign(document.createElement('a'), { href: '/api/file/' + result.id, download: result.name }).click();
+    // título da prévia quando ela é deste link; senão, o nome do arquivo sem extensão
+    const title = (preview.key === url && preview.info?.title) || result.name.replace(/\.[^.]+$/, '');
+    addHist({ url, type: kind, title, at: Date.now() });
     setStatus(`<div><span class="stk">Baixou. Sem drama.</span><span class="file">${esc(result.name)}</span></div>`, 'ok');
   } catch (err) {
     if (job.signal.aborted) setStatus('Desistiu. Nada foi baixado.', '');
