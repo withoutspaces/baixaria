@@ -20,9 +20,10 @@ function ytdlpArgs(url, type) {
     '--print', 'before_dl:FMT|%(format_id)s|%(requested_formats.:.filesize)j|%(requested_formats.:.filesize_approx)j',
     '--progress-template', 'download:PROG|%(info.format_id)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s'];
   const format = type === 'audio'
-    ? ['-x', '--audio-format', 'mp3', '--audio-quality', '0']
+    // capa (em jpg, que todo player entende), título e artista dentro do MP3
+    ? ['-x', '--audio-format', 'mp3', '--audio-quality', '0', '--embed-thumbnail', '--convert-thumbnails', 'jpg', '--embed-metadata']
     // mp4 (h264/aac quando existir) toca em qualquer aparelho
-    : ['-f', 'bv*[vcodec^=avc]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b', '--merge-output-format', 'mp4'];
+    : ['-f', 'bv*[vcodec^=avc]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b', '--merge-output-format', 'mp4', '--embed-metadata'];
   return [...common, ...format, '--', url]; // "--" impede que o link seja lido como opção
 }
 
