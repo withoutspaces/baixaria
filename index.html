@@ -43,7 +43,7 @@ button:focus-visible,input:focus-visible{outline:3px solid var(--osso);outline-o
 .status{min-height:64px;margin-top:28px;display:grid;place-items:center;text-align:center;font-weight:600}
 .status.err{color:var(--diabo)}
 .bar{width:100%;height:14px;border-radius:99px;background:var(--linha);overflow:hidden;margin-top:8px}
-.bar i{display:block;height:100%;background:repeating-linear-gradient(-45deg,var(--diabo) 0 10px,#C92A42 10px 20px);background-size:28px 28px;animation:run .8s linear infinite}
+.bar i{display:block;height:100%;transition:width .3s;background:repeating-linear-gradient(-45deg,var(--diabo) 0 10px,#C92A42 10px 20px);background-size:28px 28px;animation:run .8s linear infinite}
 @keyframes run{to{background-position:28px 0}}
 .stk{display:inline-block;background:var(--enxofre);color:var(--roxo);font-weight:800;padding:8px 14px;border-radius:6px;transform:rotate(-4deg);box-shadow:5px 5px 0 var(--diabo)}
 .file{display:block;font-size:13px;color:var(--fumaca);margin-top:12px;word-break:break-word}
@@ -138,22 +138,44 @@ document.querySelectorAll('[data-type]').forEach(b => b.onclick = () => {
 
 function setStatus(html, cls) { $('status').className = 'status ' + cls; $('status').innerHTML = html; }
 
+// barra: número = progresso real; null = o site não informa o tamanho (barra animada cheia)
+function showProgress(p) {
+  const known = typeof p === 'number';
+  $('pfill').style.width = known ? Math.max(3, p * 100) + '%' : '100%';
+  $('ptext').textContent = !known ? 'Puxando…' : p >= 1 ? 'Finalizando…' : `Puxando… ${Math.round(p * 100)}%`;
+}
+
 $('form').onsubmit = async e => {
   e.preventDefault();
   $('go').disabled = true;
   $('go').textContent = 'Puxando…';
-  setStatus('<div style="width:100%">Puxando… pode levar um minuto<div class="bar"><i></i></div></div>', '');
+  setStatus('<div style="width:100%"><span id="ptext">Preparando…</span><div class="bar"><i id="pfill" style="width:100%"></i></div></div>', '');
   try {
     const res = await fetch('/api/download', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ url: $('url').value, type }),
     });
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Esse link não deu. Tenta outro.');
-    const name = decodeURIComponent((res.headers.get('Content-Disposition') || '').split("''")[1] || 'download');
-    const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(await res.blob()), download: name });
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-    setStatus(`<div><span class="stk">Baixou. Sem drama.</span><span class="file">${esc(name)}</span></div>`, 'ok');
+
+    // a resposta chega aos poucos, uma linha JSON por atualização
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buf = '', result;
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      const lines = (buf + value).split('\n');
+      buf = lines.pop();
+      for (const line of lines.filter(Boolean)) {
+        const msg = JSON.parse(line);
+        if (msg.error) throw new Error(msg.error);
+        if ('p' in msg) showProgress(msg.p);
+        if (msg.id) result = msg;
+      }
+    }
+    if (!result) throw new Error('A conexão caiu no meio. Tenta de novo.');
+
+    Object.assign(document.createElement('a'), { href: '/api/file/' + result.id, download: result.name }).click();
+    setStatus(`<div><span class="stk">Baixou. Sem drama.</span><span class="file">${esc(result.name)}</span></div>`, 'ok');
   } catch (err) {
     setStatus(esc(err.message), 'err');
   } finally {
