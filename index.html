@@ -47,6 +47,13 @@ button:focus-visible,input:focus-visible{outline:3px solid var(--osso);outline-o
 .stk{display:inline-block;background:var(--enxofre);color:var(--roxo);font-weight:800;padding:8px 14px;border-radius:6px;transform:rotate(-4deg);box-shadow:5px 5px 0 var(--diabo)}
 .file{display:block;font-size:13px;color:var(--fumaca);margin-top:12px;word-break:break-word}
 footer{color:var(--fumaca);font-size:13px;text-align:center;margin-top:28px}
+.gh{display:inline-flex;align-items:center;gap:8px;margin-top:14px;padding:10px 18px;border:2px solid var(--linha);border-radius:14px;background:var(--roxo);
+  color:var(--osso);font-weight:800;font-size:15px;text-decoration:none;box-shadow:4px 4px 0 var(--linha);transform:rotate(-2deg);
+  transition:transform .12s cubic-bezier(.3,1.6,.5,1),box-shadow .12s,border-color .12s}
+.gh:hover{transform:translate(-2px,-2px) rotate(-3deg);box-shadow:6px 6px 0 var(--linha);border-color:var(--osso)}
+.gh:active{transform:translate(3px,3px);box-shadow:1px 1px 0 var(--linha)}
+.gh:focus-visible{outline:3px solid var(--osso);outline-offset:3px}
+.gh svg{width:20px;height:20px;fill:currentColor}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 </head>
@@ -84,7 +91,12 @@ footer{color:var(--fumaca);font-size:13px;text-align:center;margin-top:28px}
     <button class="go" id="go" type="submit">Baixar</button>
     <div class="status" id="status" role="status" aria-live="polite"></div>
   </form>
-  <footer>Baixe só o que você tem direito de usar.</footer>
+  <footer>Baixe só o que você tem direito de usar.<br>
+    <a class="gh" href="https://github.com/withoutspaces" target="_blank" rel="noopener">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      feito por @withoutspaces
+    </a>
+  </footer>
 </main>
 
 <script>
