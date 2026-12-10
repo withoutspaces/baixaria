@@ -13,7 +13,7 @@
 :root{--noite:#120A22;--roxo:#1B1030;--card:#241545;--diabo:#FF3D57;--enxofre:#FFC53D;--osso:#F6F1EA;--fumaca:#A59DC0;--linha:#3A2A63;
 --display:'Bowlby One','Impact','Arial Black',sans-serif;--corpo:'Bricolage Grotesque','Helvetica Neue',Arial,sans-serif;color-scheme:dark}
 *{box-sizing:border-box}
-body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px 16px;background:var(--noite);color:var(--osso);font:17px/1.5 var(--corpo)}
+body{margin:0;min-height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px 16px;background:var(--noite);color:var(--osso);font:17px/1.5 var(--corpo)}
 .wm{font-family:var(--display);font-weight:400;letter-spacing:1px;line-height:1}
 .wm b{font-weight:400;color:var(--diabo)}
 main{width:100%;max-width:520px}
@@ -30,15 +30,16 @@ input:focus{border-color:var(--diabo)}
 button{font:inherit;font-weight:800;cursor:pointer;color:var(--osso);background:transparent;border:2px solid var(--linha);border-radius:14px}
 button:focus-visible,input:focus-visible{outline:3px solid var(--osso);outline-offset:3px}
 .paste{padding:0 20px}
-.platform{min-height:1.5em;font-size:13px;font-weight:600;color:var(--fumaca);margin:10px 0 22px}
+.platform{min-height:1.5em;font-size:13px;font-weight:600;color:var(--fumaca);margin:8px 0 18px}
 .types{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:30px}
-.types button{padding:16px}
+.types button{padding:16px 8px}
 .types button[aria-pressed="true"]{background:var(--card);border-color:var(--diabo)}
 .go{display:block;width:100%;font-size:19px;background:var(--diabo);color:var(--roxo);border:0;padding:19px;box-shadow:5px 5px 0 var(--enxofre);
   transition:transform .12s cubic-bezier(.3,1.6,.5,1),box-shadow .12s}
 .go:hover:not(:disabled){transform:translate(-2px,-2px) rotate(-1deg);box-shadow:7px 7px 0 var(--enxofre)}
 .go:active:not(:disabled){transform:translate(4px,4px);box-shadow:1px 1px 0 var(--enxofre)}
 .go:disabled{cursor:wait;opacity:.85}
+.status:empty{display:none}
 .status{min-height:64px;margin-top:28px;display:grid;place-items:center;text-align:center;font-weight:600}
 .status.err{color:var(--diabo)}
 .bar{width:100%;height:14px;border-radius:99px;background:var(--linha);overflow:hidden;margin-top:8px}
@@ -54,6 +55,7 @@ footer{color:var(--fumaca);font-size:14px;text-align:center;margin-top:40px}
 .gh:active{transform:translate(3px,3px);box-shadow:1px 1px 0 var(--linha)}
 .gh:focus-visible{outline:3px solid var(--osso);outline-offset:3px}
 .gh svg{width:20px;height:20px;fill:currentColor}
+@media (max-width:360px){h1{font-size:26px}.types button{font-size:14px;padding:16px 4px}.paste{padding:0 14px}}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 </head>
