@@ -46,6 +46,8 @@ button:focus-visible,input:focus-visible{outline:3px solid var(--osso);outline-o
 .bar i{display:block;height:100%;transition:width .3s;background:repeating-linear-gradient(-45deg,var(--diabo) 0 10px,#C92A42 10px 20px);background-size:28px 28px;animation:run .8s linear infinite}
 @keyframes run{to{background-position:28px 0}}
 .stk{display:inline-block;background:var(--enxofre);color:var(--roxo);font-weight:800;padding:8px 14px;border-radius:6px;transform:rotate(-4deg);box-shadow:5px 5px 0 var(--diabo)}
+.cancel{margin-top:14px;padding:8px 16px;font-size:14px;color:var(--fumaca)}
+.cancel:hover{color:var(--osso);border-color:var(--osso)}
 .file{display:block;font-size:13px;color:var(--fumaca);margin-top:12px;word-break:break-word}
 footer{color:var(--fumaca);font-size:14px;text-align:center;margin-top:40px}
 .gh{display:inline-flex;align-items:center;gap:10px;margin-top:16px;padding:12px 20px;border:2px solid var(--linha);border-radius:14px;background:var(--roxo);
@@ -114,6 +116,7 @@ footer{color:var(--fumaca);font-size:14px;text-align:center;margin-top:40px}
 const $ = id => document.getElementById(id);
 const esc = s => s.replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
 let type = 'video';
+let job = null; // AbortController do download em andamento
 
 const PLATFORMS = [
   [/youtube\.com|youtu\.be/, 'YouTube'], [/tiktok\.com/, 'TikTok'], [/instagram\.com/, 'Instagram'],
@@ -149,11 +152,15 @@ $('form').onsubmit = async e => {
   e.preventDefault();
   $('go').disabled = true;
   $('go').textContent = 'Puxando…';
-  setStatus('<div style="width:100%"><span id="ptext">Preparando…</span><div class="bar"><i id="pfill" style="width:100%"></i></div></div>', '');
+  setStatus('<div style="width:100%"><span id="ptext">Preparando…</span><div class="bar"><i id="pfill" style="width:100%"></i></div>' +
+    '<button type="button" class="cancel" id="cancel">Desistir</button></div>', '');
+  // fechar a conexão faz o servidor parar o yt-dlp e apagar o que já baixou
+  job = new AbortController();
+  $('cancel').onclick = () => job.abort();
   try {
     const res = await fetch('/api/download', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url: $('url').value, type }),
+      body: JSON.stringify({ url: $('url').value, type }), signal: job.signal,
     });
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Esse link não deu. Tenta outro.');
 
@@ -177,8 +184,10 @@ $('form').onsubmit = async e => {
     Object.assign(document.createElement('a'), { href: '/api/file/' + result.id, download: result.name }).click();
     setStatus(`<div><span class="stk">Baixou. Sem drama.</span><span class="file">${esc(result.name)}</span></div>`, 'ok');
   } catch (err) {
-    setStatus(esc(err.message), 'err');
+    if (job.signal.aborted) setStatus('Desistiu. Nada foi baixado.', '');
+    else setStatus(esc(err.message), 'err');
   } finally {
+    job = null;
     $('go').disabled = false;
     $('go').textContent = 'Baixar';
   }
